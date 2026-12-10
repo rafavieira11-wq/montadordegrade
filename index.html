@@ -919,24 +919,58 @@
         }
 
         // Monitora seleção de matérias para exibir o combo de dias se for Fora da Grade
-        function handleCourseSelection(p) {
-            const selectEl = document.getElementById(`select-period-${p}`);
-            const dayEl = document.getElementById(`select-day-${p}`);
-            const courseId = selectEl.value;
-            
-            if (!courseId) {
-                dayEl.style.display = 'none';
-                return;
+        function getPeriodOccupiedDays(periodNumber) {
+    const occupied = new Set();
+    (periodAllocations[periodNumber] || []).forEach(item => {
+        const id = typeof item === 'string' ? item : item.id;
+        const customDay = typeof item === 'string' ? null : item.customDay;
+        const course = database.find(c => c.id === id);
+        const assignedDay = customDay || (course && course.day) || "FORA";
+        if (assignedDay !== "FORA") occupied.add(assignedDay);
+    });
+    return occupied;
+}
+
+function handleCourseSelection(p) {
+    const selectEl = document.getElementById(`select-period-${p}`);
+    const dayEl = document.getElementById(`select-day-${p}`);
+    const course = database.find(c => c.id === selectEl.value);
+
+    dayEl.innerHTML = '<option value="">-- Escolha um dia --</option>';
+    if (!course) {
+        dayEl.style.display = 'none';
+        return;
+    }
+
+    const occupied = getPeriodOccupiedDays(p);
+    const weekdays = DAYS.filter(day => day.key !== "FORA");
+    const originalDayIsBusy = course.day !== "FORA" && occupied.has(course.day);
+
+    // Disciplina FORA: o usuário escolhe entre os dias livres ou mantém fora da grade.
+    // Disciplina com dia fixo: só exibe alternativas quando o dia original está ocupado.
+    if (course.day === "FORA" || originalDayIsBusy) {
+        weekdays.forEach(day => {
+            if (!occupied.has(day.key)) {
+                const option = document.createElement('option');
+                option.value = day.key;
+                option.textContent = day.label;
+                dayEl.appendChild(option);
             }
-            
-            const course = database.find(c => c.id === courseId);
-            if (course && course.day === "FORA") {
-                dayEl.style.display = 'inline-block';
-            } else {
-                dayEl.style.display = 'none';
-            }
+        });
+
+        if (course.day === "FORA") {
+            const outsideOption = document.createElement('option');
+            outsideOption.value = "FORA";
+            outsideOption.textContent = "Manter Fora da Grade";
+            dayEl.appendChild(outsideOption);
         }
 
+        dayEl.style.display = 'inline-block';
+        dayEl.value = "";
+    } else {
+        dayEl.style.display = 'none';
+    }
+}
         function renderPeriodsStructure() {
             const container = document.getElementById('periods-container');
             container.innerHTML = "";
@@ -1018,53 +1052,53 @@
         }
 
         function addCourseToPeriod(periodNumber) {
-            if (!currentUser) return alert("Você precisa fazer login para editar e salvar a grade.");
-            
-            const selectEl = document.getElementById(`select-period-${periodNumber}`);
-            const dayEl = document.getElementById(`select-day-${periodNumber}`);
-            const courseId = selectEl.value;
-            
-            if (!courseId) return;
+    if (!currentUser) return alert("Você precisa fazer login para editar e salvar a grade.");
 
-            const courseToAdd = database.find(c => c.id === courseId);
-            if (!courseToAdd) return;
+    const selectEl = document.getElementById(`select-period-${periodNumber}`);
+    const dayEl = document.getElementById(`select-day-${periodNumber}`);
+    const courseId = selectEl.value;
+    if (!courseId) return;
 
-            // Determinar o dia da matéria. Se for "FORA", puxa a escolha do usuário.
-            let assignedDay = courseToAdd.day;
-            if (assignedDay === "FORA") {
-                assignedDay = dayEl.value;
-            }
+    const courseToAdd = database.find(c => c.id === courseId);
+    if (!courseToAdd) return;
 
-            // Verifica conflitos considerando o dia escolhido (desde que não seja um encaixe livre/FORA)
-            const currentPeriodCourses = (periodAllocations[periodNumber] || []).map(item => {
-                const id = typeof item === 'string' ? item : item.id;
-                const customDay = typeof item === 'string' ? null : item.customDay;
-                const c = database.find(dbC => dbC.id === id);
-                return { ...c, assignedDay: customDay || c.day };
-            });
+    const occupied = getPeriodOccupiedDays(periodNumber);
+    let assignedDay = courseToAdd.day;
 
-            const conflictingCourse = currentPeriodCourses.find(c => c && c.assignedDay === assignedDay && assignedDay !== "FORA");
-
-            if (conflictingCourse) {
-                const dayObj = DAYS.find(d => d.key === assignedDay);
-                return alert(`⚠️ CONFLITO DE HORÁRIO!\n\nVocê já adicionou "${conflictingCourse.name}" no dia de ${dayObj.label} neste período.`);
-            }
-
-            // Salva um objeto contendo o ID e o dia customizado
-            periodAllocations[periodNumber].push({ 
-                id: courseId, 
-                customDay: courseToAdd.day === "FORA" ? dayEl.value : null 
-            });
-            
-            selectEl.value = "";
-            dayEl.style.display = 'none';
-
-            renderPeriodCourses(periodNumber);
-            updateAllDropdowns();
-            updateCalculations();
-            saveData();
+    if (courseToAdd.day === "FORA") {
+        assignedDay = dayEl.value;
+        if (!assignedDay) {
+            return alert("Escolha um dia disponível ou mantenha a disciplina Fora da Grade.");
         }
+    } else if (occupied.has(courseToAdd.day)) {
+        assignedDay = dayEl.value;
+        if (!assignedDay) {
+            return alert("O dia original desta disciplina está ocupado. Escolha uma das alternativas disponíveis.");
+        }
+        if (assignedDay === "FORA") {
+            return alert("Esta disciplina precisa ser alocada em um dia da semana disponível.");
+        }
+    }
 
+    if (assignedDay !== "FORA" && occupied.has(assignedDay)) {
+        return alert("Este dia já está ocupado neste período. Escolha outro dia disponível.");
+    }
+
+    // Persiste somente a exceção individual; a disciplina original e sua carga horária não são alteradas.
+    periodAllocations[periodNumber].push({
+        id: courseId,
+        customDay: assignedDay === courseToAdd.day ? null : assignedDay
+    });
+
+    selectEl.value = "";
+    dayEl.style.display = 'none';
+    dayEl.innerHTML = '<option value="">-- Escolha um dia --</option>';
+
+    renderPeriodCourses(periodNumber);
+    updateAllDropdowns();
+    updateCalculations();
+    saveData();
+}
         function removeCourseFromPeriod(periodNumber, courseId) {
             periodAllocations[periodNumber] = (periodAllocations[periodNumber] || []).filter(item => {
                 const id = typeof item === 'string' ? item : item.id;
